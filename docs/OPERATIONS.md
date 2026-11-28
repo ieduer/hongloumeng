@@ -1,3 +1,8 @@
+## 2026-11-28 2026 年北京卷第 15 題小題分值（task hlm-q15-scores-20261127）
+
+- `data/study/exams.json` is a hand-written copy and does not read the shared gk bank, so bank corrections reach hlm only through their own release. This one adds 「（6分）」 after sub-question (1) and 「（4分）」 after (2) of `bj2026-15`, matching the original scan and gk content version 2f1b25eb. No `?v=` bump: `exams.json` is served with `cache-control: public, max-age=0, must-revalidate` and no service worker, so the changed data is revalidated on the next load.
+- Accepted: source `071ebbe`, Pages `388c02b0-d990-4a84-8747-856f06524809` (1 served file changed), effective 2026-11-28T01:43:36Z; driver `/Users/ylsuen/CF/_meta/reports/operations/hlm-q15-scores-20261127/release/hlm-q15-release.mjs`; rollback Pages `fd6e97bf`.
+
 ## 2026-11-21 學習記錄條不再對未登入訪客顯示「待處理」（task hlm-lrbar-20261120）
 
 - Cause: on every page load (and every window focus) the page calls the shared recorder's `prepare()`. For a signed-out visitor it fails with `LEARNING_LOGIN_REQUIRED` and reports `status: needs_attention`; the bottom bar added on 2026-11-02 showed for any `needs_attention`, so every signed-out visitor saw 「學習記錄待處理，請保留此頁並重試」 although nothing was waiting to be saved.

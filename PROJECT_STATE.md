@@ -1,3 +1,9 @@
+## 2026-11-28 accepted: 2026 Beijing question 15 sub-question scores (hlm-q15-scores-20261127)
+
+- Source `071ebbe` on `main`, Pages `388c02b0-d990-4a84-8747-856f06524809`, effective 2026-11-28T01:43:36Z, accepted 01:45:04Z; rollback Pages `fd6e97bf` (source `315cf4f`), no code, function, configuration or data-binding change.
+- `data/study/exams.json` `bj2026-15`: sub-question (1) now ends 「（6分）」 and (2) 「（4分）」, as on the original paper and in the shared gk bank since content version 2f1b25eb (owner approval 2026-11-27, report `/Users/ylsuen/CF/_meta/reports/operations/gks-gk-2026-score-headings-20261127/REPORT.md`). Heading （共10分）, answer, analysis, `meta` and all other items unchanged; derived study data unchanged.
+- Production: 4/4 headless-Chrome checks (desktop and 375 px, single-question route and expanded list card, no page errors); Status `20261128-hlm-2026-q15-scores`. Report: `/Users/ylsuen/CF/_meta/reports/operations/hlm-q15-scores-20261127/REPORT.md`.
+
 ## 2026-11-21 accepted: no 「待處理」 bar for signed-out visitors (hlm-lrbar-20261120)
 
 - Source `315cf4f` on `main`, Pages `fd6e97bf-39fd-4d12-b3ae-1a57287841a4`, effective 2026-11-21T04:16:05Z, accepted 04:19:32Z; rollback Pages `13cb6a5f` (source `a0b7986`).
