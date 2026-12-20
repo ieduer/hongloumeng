@@ -5,7 +5,7 @@
 'use strict';
 
 const SITE_KEY = 'hlm';
-const V = 'v=2026112002';
+const V = 'v=2026122001';
 
 
 let detailedSession='';
@@ -1198,7 +1198,7 @@ async function callAI(prompt,captureContext=detailedContext(),attemptNumber=1) {
     // Same-origin AI route (functions/api/ai.js, 2026-11-18): the site's own function calls the shared gateway as a verified caller
     // (Claude first, then OpenAI, then Gemini) and waits 65 s for it; the page waits 70 s.
     // The captured request operation id travels with the call so the gateway and ledger correlate the same logical ask.
-    const res=await fetch('/api/ai',{signal:AbortSignal.timeout(70000),method:'POST',headers:{'Content-Type':'application/json','X-Request-ID':String(request.operation.operationId)},body:JSON.stringify({prompt})});
+    const res=await fetch('/api/ai',{signal:AbortSignal.timeout(70000),method:'POST',headers:{'Content-Type':'application/json','X-Request-ID':String(request.operation.operationId)},body:JSON.stringify({prompt,history:captureContext.history || []})});
     raw=await res.text();
     if(!res.ok){const error=new Error('AI 服務暫時無法回應（HTTP '+res.status+'）');error.status=res.status;
       // APIS 2026-10-15: PAYLOAD_TOO_LARGE / UPSTREAM_OUTPUT_TOO_LARGE (also as an older 503) and retryable:false are final for this request.
@@ -1253,7 +1253,8 @@ let sessionKey = '';
 const convo = [];
 function archive(q, a,captureContext) {
   if(!captureContext?.captureScope || captureContext.captureScope!==window.BdfzLearningRecords?.scope)return;
-  convo.push({ id:window.BdfzLearningRecords.id(),createdAt:captureContext.requestAt,scope:captureContext.captureScope,role:'system',content:q,contentOrigin:'request_context' }, { id:window.BdfzLearningRecords.id(),createdAt:captureContext.replyAt,scope:captureContext.captureScope,role:'assistant',content:a });
+  const route=captureContext.sourceContext?.route ?? location.hash;
+  convo.push({ route,question:captureContext.question || q,id:window.BdfzLearningRecords.id(),createdAt:captureContext.requestAt,scope:captureContext.captureScope,role:'system',content:q,contentOrigin:'request_context' }, { route,id:window.BdfzLearningRecords.id(),createdAt:captureContext.replyAt,scope:captureContext.captureScope,role:'assistant',content:a });
   if(convo.some(m=>m.scope!==captureContext.captureScope))return;
   if (!sessionKey) sessionKey = identity()?.createSessionKey?.(SITE_KEY + '-chat') || SITE_KEY + '-' + Date.now().toString(36);
   identity()?.recordConversation?.({
@@ -1361,6 +1362,15 @@ function boot() {
     const v = $('#ai-input').value;
     if (!v.trim()) return;
     const captureContext=detailedContext('chat:'+location.hash);
+    const prior=convo.filter(m=>m.scope===captureContext.captureScope && m.route===location.hash);
+    if(prior.length>=12 || prior.reduce((n,m)=>n+m.content.length,0)>24000){
+      bubble('ai','對話過長，請按 ↺ 開啟新對話。');return;
+    }
+    captureContext.question=v;
+    captureContext.history=[];
+    for(let i=0;i<prior.length;i+=2){
+      captureContext.history.push({question:prior[i].question,answer:prior[i+1].content});
+    }
     const submitted=detailedCapture('question.submit',{text:v},{actor:'student',status:'succeeded'},captureContext);
     $('#ai-input').value = '';
     bubble('me', esc(v));

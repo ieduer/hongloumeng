@@ -43,6 +43,11 @@ export async function onRequestPost({ request, env }) {
   }
   let body;
   try { body = JSON.parse(raw); } catch { body = null; }
+  const history = body?.history === undefined ? [] : body.history;
+  if (!Array.isArray(history) || history.length > 6 ||
+      history.some(turn => !turn || typeof turn.question !== 'string' || !turn.question.trim() ||
+        typeof turn.answer !== 'string' || !turn.answer.trim()) ||
+      history.reduce((n, turn) => n + turn.question.length + turn.answer.length, 0) > 24000) return json({error:"對話過長或格式有誤，請開啟新對話",retryable:false},413);
   const prompt = typeof body?.prompt === "string" ? body.prompt : "";
   if (!prompt.trim()) return json({ error: "缺少提問內容", error_code: "INVALID_REQUEST", retryable: false }, 400);
   const asked = String(request.headers.get("x-task-type") || "").trim().toLowerCase();
@@ -69,7 +74,13 @@ export async function onRequestPost({ request, env }) {
     upstream = await env.APIS.fetch("https://apis.internal/", {
       method: "POST",
       headers,
-      body: JSON.stringify({ prompt, taskType }),
+      body: JSON.stringify(history.length ? {
+        taskType, contents: [...history.flatMap(({ question, answer }) => [
+      { role: 'user', parts: [{ text: question }] },
+      { role: 'model', parts: [{ text: answer }] }
+    ]), {role:'user',parts:[{text:prompt}]}],
+        generationConfig: { maxOutputTokens: 8192 }
+      } : { prompt, taskType }),
       signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS),
     });
   } catch (error) {
