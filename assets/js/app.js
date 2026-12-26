@@ -5,7 +5,7 @@
 'use strict';
 
 const SITE_KEY = 'hlm';
-const V = 'v=2026122001';
+const V = 'v=2026122601';
 
 
 let detailedSession='';
@@ -91,7 +91,7 @@ function initDetailedCapture() {
  service.onState(s=>{recordState=s.status;recordCode=s.code||'';const node=document.getElementById('learning-record-status');if(node)node.textContent=s.status==='unattributed'?'記錄已保存在本機；身份未確認時的內容不會自動歸屬':s.status==='saved'?'學習記錄已同步':recordCode==='LEARNING_LOGIN_REQUIRED'?'尚未登入：學習記錄只保存在本機':['needs_attention','storage_error'].includes(s.status)?'學習記錄待處理，請保留此頁並重試':'學習記錄已在本機保存';syncRecordBar();});
  void service.prepare().catch(()=>{});
  document.getElementById('learning-record-retry')?.addEventListener('click',()=>retryDetailedStorage().then(()=>{recordFailure=false;},()=>{}).finally(syncRecordBar));
- window.addEventListener('bdfz:session-invalidated',()=>{detailedGeneration++;detailedSession='';convo.length=0;sessionKey='';aiLog()?.replaceChildren();const input=$('#ai-input');if(input)input.value='';});
+ window.addEventListener('bdfz:session-invalidated',()=>{detailedGeneration++;detailedSession='';chatDrafts.clear();clearDialog(true);});
 }
 /* ---------------- 小工具 ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -1192,6 +1192,8 @@ async function callAI(prompt,captureContext=detailedContext(),attemptNumber=1) {
   if(!request)throw new Error('學習記錄服務尚未就緒');
   await request.saved;
   if(!detailedCurrent(captureContext))throw new Error('學習帳號已變更');
+  if (captureContext.confirmDialog) await captureContext.confirmDialog();
+  if (captureContext.currentDialog && !captureContext.currentDialog()) throw Error('已離開本頁');
   captureContext.requestAt ||= request.operation.occurredAt;
   let raw,j,a;
   try {
@@ -1224,6 +1226,11 @@ async function callAI(prompt,captureContext=detailedContext(),attemptNumber=1) {
 
 async function ask(prompt,label,captureContext=detailedContext(),submitted=null) {
   if(aiBusy)return;
+  if (captureContext.sourceContext && !captureContext.currentDialog) {
+    if (historyPaused) return;
+    const generation = ++chatGeneration, route = location.hash;
+    captureContext.currentDialog = () => generation === chatGeneration && location.hash === route;
+  }
   aiBusy=true;$('#ai-send').disabled=true;
   const b=bubble('ai','<p class="muted">'+esc(label||'想一想…')+'</p>');
   try{
@@ -1238,9 +1245,21 @@ async function ask(prompt,label,captureContext=detailedContext(),submitted=null)
       b.innerHTML='<p class="muted">再試一次…</p>';answer=await callAI(prompt,captureContext,2);
     }
     if(!detailedCurrent(captureContext))return;
-    b.innerHTML=md(answer);try{archive(prompt,answer,captureContext);}catch{}
+    if (captureContext.currentDialog && !captureContext.currentDialog()) return;
+    b.innerHTML=md(answer);
+    if (captureContext.question && captureContext.retryDraft && $('#ai-input').value === captureContext.question) {
+      $('#ai-input').value = '';
+      chatDrafts.delete(location.hash);
+    }
+    await archive(prompt,answer,captureContext);
   }catch(e){
     if(!detailedCurrent(captureContext))return;
+    if (captureContext.currentDialog && !captureContext.currentDialog()) return;
+    if (captureContext.question && !$('#ai-input').value) {
+      captureContext.retryDraft = true;
+      $('#ai-input').value = captureContext.question;
+      chatDrafts.set(location.hash,{scope:captureContext.captureScope,value:captureContext.question});
+    }
     if(captureContext.storageFailure||detailedPending.size){b.innerHTML='<p>記錄尚未完整保存，請使用「重試保存學習記錄」。不會自動重新呼叫模型。</p>';return;}
     if(e.code==='PAYLOAD_TOO_LARGE'||e.status===413){b.innerHTML='<p>這次的內容超過 AI 服務上限，請縮短後再問。</p>';return;}
     const uncertain=['TypeError','TimeoutError','AbortError'].includes(e.name)||(e.status&&e.providerAttemptCount!==0&&!e.terminal);
@@ -1251,18 +1270,158 @@ async function ask(prompt,label,captureContext=detailedContext(),submitted=null)
 
 let sessionKey = '';
 const convo = [];
-function archive(q, a,captureContext) {
-  if(!captureContext?.captureScope || captureContext.captureScope!==window.BdfzLearningRecords?.scope)return;
-  const route=captureContext.sourceContext?.route ?? location.hash;
-  convo.push({ route,question:captureContext.question || q,id:window.BdfzLearningRecords.id(),createdAt:captureContext.requestAt,scope:captureContext.captureScope,role:'system',content:q,contentOrigin:'request_context' }, { route,id:window.BdfzLearningRecords.id(),createdAt:captureContext.replyAt,scope:captureContext.captureScope,role:'assistant',content:a });
-  if(convo.some(m=>m.scope!==captureContext.captureScope))return;
-  if (!sessionKey) sessionKey = identity()?.createSessionKey?.(SITE_KEY + '-chat') || SITE_KEY + '-' + Date.now().toString(36);
-  identity()?.recordConversation?.({
-    siteKey: SITE_KEY, sessionKey, title: '紅樓夢助讀',
-    summary: (a || '').slice(0, 120), sourceUrl: location.href,
-    messages: convo.map(m => ({ id:m.id,role:m.role,content:m.content,createdAt:m.createdAt })),
-    meta: { route: captureContext.sourceContext.route },
-  })?.catch?.(() => { });
+let chatGeneration = 0;
+let historyPaused = false;
+let autoRestore = true;
+let dialogScope = null;
+const chatDrafts = new Map();
+function historyNote(text) { $('#ai-history-status').textContent = text; }
+function maskDialog(hidden) {
+  historyPaused = hidden;
+  for (const node of [aiLog(), $('#ai-input')]) {
+    node.style.visibility = hidden ? 'hidden' : '';
+    node.inert = hidden;
+  }
+}
+function clearDialog(auto = false, keepDraft = false) {
+  chatGeneration++;
+  autoRestore = auto;
+  dialogScope = keepDraft && $('#ai-input').value ? dialogScope : null;
+  convo.length = 0;
+  sessionKey = '';
+  aiLog()?.replaceChildren();
+  if (!keepDraft) $('#ai-input').value = '';
+  historyNote('');
+  maskDialog(false);
+}
+function changeDialogPage() {
+  clearDialog(true);
+  const scope = window.BdfzLearningRecords?.scope;
+  const draft = chatDrafts.get(location.hash);
+  if (draft && draft.scope === scope) {
+    $('#ai-input').value = draft.value;
+    dialogScope = scope;
+  }
+  if ($('#ai-panel').classList.contains('open')) void restoreDialog();
+}
+async function dialogOwner(scope) {
+  const id = identity();
+  if (!scope || !id?.api) return '';
+  const session = await id.api('/api/session',{signal:AbortSignal.timeout(8000)});
+  if (!session?.authenticated || !session.user?.slug) return '';
+  const context = await id.api('/api/learning-operations?context=1',{signal:AbortSignal.timeout(8000)});
+  return context?.scope === scope && window.BdfzLearningRecords?.scope === scope ? session.user.slug : '';
+}
+function savedDialog(records,route,scope) {
+  const record = records.find(row => !row.readOnly && row.siteKey === SITE_KEY &&
+    row.recordKind === 'conversation' && row.payload?.meta?.route === route && row.title === '紅樓夢助讀');
+  if (!record) return [];
+  const {messages,meta} = record.payload;
+  const exact = meta.hlmText;
+  if (!Array.isArray(messages) || !messages.length || messages.length%2 || messages.length>12 ||
+      (exact !== undefined && (!Array.isArray(exact) || exact.length !== messages.length))) throw Error('incomplete');
+  return messages.map((m,i) => {
+    const row = exact ? exact[i] : m;
+    if (typeof row?.content !== 'string' || !row.content.trim() || m.role !== row.role ||
+        (i%2 ? row.role !== 'assistant' : !['system','user'].includes(row.role))) throw Error('incomplete');
+    let question = row.content, content = row.content;
+    if (exact && i%2 === 0) question = row.question;
+    if (!exact && row.role === 'system') {
+      // Older free-form turns carried a fixed prompt and an optional chapter
+      // prefix. Do not show a grading prompt or guess a chapter from its body.
+      const match = /^#\/read\/(\d+)(?:\/|$)/.exec(route);
+      const chapter = match ? '（讀者目前在讀'+chLabel(+match[1])+'）' : '';
+      const prefix = BASE+'\n'+chapter+'讀者的問題：';
+      if (!content.startsWith(prefix)) throw Error('unknown context');
+      question = content = content.slice(prefix.length);
+    }
+    if (typeof question !== 'string' || !question.trim()) throw Error('empty');
+    return {scope,route,id:m.id,createdAt:m.createdAt,role:i%2?'assistant':'user',content,question};
+  });
+}
+async function restoreDialog(manual = false) {
+  const input = $('#ai-input');
+  if (aiBusy || historyPaused || convo.length || input.value || aiLog().childElementCount) {
+    if (manual) historyNote('本頁已有內容，未覆蓋。請先保留草稿，再另開對話。');
+    return;
+  }
+  if (!manual && !autoRestore) return;
+  const generation = ++chatGeneration, route = location.hash;
+  const current = () => generation === chatGeneration && location.hash === route && !aiBusy &&
+    !historyPaused && !convo.length && !input.value && !aiLog().childElementCount;
+  try {
+    const service = window.BdfzLearningRecords;
+    await service?.prepare();
+    const scope = service?.scope;
+    const owner = await dialogOwner(scope);
+    if (!current()) return;
+    if (!owner) { if (manual) historyNote('請登入後恢復本頁問答。'); return; }
+    const data = await identity().api('/api/data-records?site=hlm&kind=conversation&limit=40',
+      {signal:AbortSignal.timeout(10000)});
+    if (!current() || await dialogOwner(scope) !== owner || !current()) return;
+    const saved = savedDialog(data.records,route,scope);
+    if (!saved.length) { if (manual) historyNote('最近 40 次問答中沒有本頁記錄。'); return; }
+    convo.push(...saved);
+    dialogScope = scope;
+    sessionKey = ''; // Follow-ups fork the snapshot rather than overwriting a newer tab.
+    for (const row of convo) {
+      if (row.role === 'assistant') bubble('ai',md(row.content));
+      else bubble('me',esc(row.content));
+    }
+    historyNote('已恢復本頁問答，可接續提問。');
+  } catch {
+    if (current()) historyNote('未能核對本頁記錄。請核對登入，或到用戶中心查看原對話。');
+  }
+}
+async function resumeDialog() {
+  if (!historyPaused || document.hidden) return;
+  const generation = chatGeneration;
+  try {
+    await window.BdfzLearningRecords.prepare();
+    const owner = await dialogOwner(dialogScope);
+    if (generation !== chatGeneration || document.hidden) return;
+    if (!owner) { chatDrafts.clear(); clearDialog(true); return; }
+    maskDialog(false);
+  } catch (error) {
+    if (generation !== chatGeneration) return;
+    if (error.code === 'LEARNING_LOGIN_REQUIRED' || [401,403].includes(error.status)) {
+      chatDrafts.clear(); clearDialog(true); return;
+    }
+    historyNote('問答已隱藏，連線恢復後再核對登入。');
+  }
+}
+
+async function archive(q, a,captureContext) {
+  if (!captureContext?.captureScope || !detailedCurrent(captureContext)) return;
+  const route = captureContext.sourceContext?.route ?? location.hash;
+  const scope = captureContext.captureScope, generation = chatGeneration;
+  if (route !== location.hash || convo.some(m => m.scope !== scope || m.route !== route)) return;
+  dialogScope = scope;
+  const question = captureContext.question || q;
+  const shown = captureContext.question || captureContext.label || '本頁助讀';
+  convo.push({route,question,id:window.BdfzLearningRecords.id(),createdAt:captureContext.requestAt,scope,role:'user',content:shown},
+    {route,id:window.BdfzLearningRecords.id(),createdAt:captureContext.replyAt,scope,role:'assistant',content:a});
+  if (!identity()?.api) { historyNote('未能核對帳號，問答未同步。'); return; }
+  try {
+    const owner = await dialogOwner(scope);
+    if (generation !== chatGeneration) return;
+    if (!owner) { chatDrafts.clear(); clearDialog(true); return; }
+    if (!sessionKey) sessionKey = identity().createSessionKey(SITE_KEY+'-chat');
+    const recordKey = sessionKey;
+    const messages = convo.map(({id,role,content,createdAt}) => ({id,role,content,createdAt}));
+    const hlmText = convo.map(({role,content,question}) => ({role,content,question}));
+    const result = await identity().api('/api/data-records',{method:'PUT',signal:AbortSignal.timeout(12000),
+      body:{siteKey:SITE_KEY,recordKind:'conversation',expectedOwner:owner,recordKey,sessionKey,
+        title:'紅樓夢助讀',summary:a.slice(0,120),sourceUrl:location.href,messages,meta:{route,hlmText}}});
+    if (generation !== chatGeneration) return;
+    if (!result.ok || result.record?.recordKey !== recordKey ||
+        JSON.stringify(result.record?.payload?.meta?.hlmText) !== JSON.stringify(hlmText)) throw Error('unconfirmed');
+    historyNote('本頁問答已保存。');
+  } catch (error) {
+    if (generation !== chatGeneration) return;
+    if ([401,403,409].includes(error.status)) { chatDrafts.clear(); clearDialog(true); }
+    historyNote('本頁問答保存未確認，請保留此頁。不會自動重問。');
+  }
 }
 
 const BASE = '你是一位既熟讀《紅樓夢》原著、又長期研究北京市高考語文命題的教師。回答用繁體中文，樸實準確，引原著時要說出回目，不編造情節與引文。若涉及後四十回，須說明那是通行本續書部分。依原著情節提出可核對的理由，不把人物簡化成善惡標籤，不臆測諧音密碼或佚稿結局。區分原文事實、論文作者觀點與本站推論；學術解讀不是官方評分標準。';
@@ -1276,12 +1435,13 @@ function askChapter(n, title) {
 一、本回梗概（3 句以內），以及它在全書結構中的位置。
 二、本回出場的 3–4 位人物各自的表現與心理，指出誰的處境或態度發生了變化。
 三、本回的敘事技巧：伏筆、對照、讖語或細節見人，各舉一例。
-四、若北京卷要用本回出題，最可能怎麼問？給一道兩問的模擬題並附答案要點。`, '正在讀這一回…');
+四、若北京卷要用本回出題，最可能怎麼問？給一道兩問的模擬題並附答案要點。`, '正在讀這一回…', {...detailedContext(),label:'請解讀 '+chLabel(n)+'「'+title+'」'});
 }
 
 function askExam(it, myAnswer) {
   if (aiBusy) return;
   const captureContext=detailedContext('exam:'+it.id);
+  captureContext.label = myAnswer ? '請批改我的作答' : '請講講這道題';
   const submitted=myAnswer?detailedCapture('answer.submit',{text:myAnswer,question:it},{actor:'student',status:'succeeded'},captureContext):null;
   $('#ai-title').textContent = it.year + ' 年真題批改';
   bubble('me', esc(myAnswer ? '請批改我的作答' : '請講講這道題'));
@@ -1307,7 +1467,7 @@ function askPerson(p) {
 要求：
 1. 材料須註明回目，內容必須是原著確有的情節（若你不能確定原文字句，就用準確的情節概述代替，並註明是概述）。
 2. 第一問就材料分析人物，第二問要求結合原著其他情節印證。
-3. 附答案要點與評分說明。`, '正在命題…');
+3. 附答案要點與評分說明。`, '正在命題…', {...detailedContext(),label:'就「'+p.name+'」出一道模擬題'});
 }
 
 function updateAIContext() {
@@ -1332,7 +1492,7 @@ function updateAIContext() {
     if (aiBusy) return;
     const [label, prompt] = items[+b.dataset.q];
     bubble('me', esc(label));
-    ask(prompt, '想一想…');
+    ask(prompt, '想一想…', {...detailedContext(),label});
   });
 }
 
@@ -1348,7 +1508,14 @@ function boot() {
   $('#me-close').innerHTML = icon('x', 18);
   $('#ai-close').innerHTML = icon('x', 18);
   $('#btn-search').onclick = () => { location.hash = '#/search'; };
-  $('#btn-ai').onclick = openAI;
+  $('#btn-ai').onclick = () => { openAI(); void restoreDialog(); };
+  $('#ai-restore').onclick = () => restoreDialog(true);
+  const conceal = () => { if (dialogScope) maskDialog(true); };
+  window.addEventListener('blur',conceal);
+  window.addEventListener('focus',resumeDialog);
+  window.addEventListener('online',resumeDialog);
+  window.addEventListener('pagehide',() => { chatDrafts.clear(); clearDialog(true); });
+  document.addEventListener('visibilitychange',() => document.hidden ? conceal() : resumeDialog());
   $('#btn-me').onclick = openMe;
   const me = $('#me');
   $('#me-close').onclick = () => me.close();
@@ -1356,14 +1523,25 @@ function boot() {
   me.addEventListener('click', e => { if (e.target === me) me.close(); });
   $('#ai-close').onclick = closeAI;
   $('#scrim').onclick = closeAI;
-  $('#ai-clear').onclick = () => { if (aiBusy) return; aiLog().innerHTML = ''; convo.length = 0; sessionKey = ''; };
+  $('#ai-clear').onclick = () => { if (!aiBusy && !historyPaused) clearDialog(false,true); };
   const send = () => {
-    if (aiBusy) return;
+    if (aiBusy || historyPaused) return;
     const v = $('#ai-input').value;
     if (!v.trim()) return;
     const captureContext=detailedContext('chat:'+location.hash);
+    if (dialogScope && dialogScope !== captureContext.captureScope) {
+      historyNote('請等候帳號核對，未送出問題。'); return;
+    }
+    const route = location.hash, generation = ++chatGeneration;
+    autoRestore = false;
+    dialogScope = captureContext.captureScope;
+    captureContext.currentDialog = () => generation === chatGeneration && location.hash === route;
+    captureContext.confirmDialog = async () => {
+      if ((captureContext.captureScope && !(await dialogOwner(captureContext.captureScope))) ||
+          !captureContext.currentDialog() || historyPaused) throw Error('問答頁面或帳號已變更');
+    };
     const prior=convo.filter(m=>m.scope===captureContext.captureScope && m.route===location.hash);
-    if(prior.length>=12 || prior.reduce((n,m)=>n+m.content.length,0)>24000){
+    if(prior.length>=12 || prior.reduce((n,m)=>n+(m.question || m.content).length,0)>24000){
       bubble('ai','對話過長，請按 ↺ 開啟新對話。');return;
     }
     captureContext.question=v;
@@ -1372,6 +1550,7 @@ function boot() {
       captureContext.history.push({question:prior[i].question,answer:prior[i+1].content});
     }
     const submitted=detailedCapture('question.submit',{text:v},{actor:'student',status:'succeeded'},captureContext);
+    chatDrafts.delete(location.hash);
     $('#ai-input').value = '';
     bubble('me', esc(v));
     const r = state.route || { seg: [] };
@@ -1379,7 +1558,12 @@ function boot() {
     ask(`${BASE}\n${ctx}讀者的問題：${v}`, '想一想…',captureContext,submitted);
   };
   $('#ai-send').onclick = send;
-  $('#ai-input').oninput = e => detailedDraft(e.target.value,'chat:'+location.hash);
+  $('#ai-input').oninput = e => {
+    dialogScope ||= window.BdfzLearningRecords?.scope || null;
+    if (e.target.value) chatDrafts.set(location.hash,{scope:dialogScope,value:e.target.value});
+    else chatDrafts.delete(location.hash);
+    detailedDraft(e.target.value,'chat:'+location.hash);
+  };
   $('#ai-input').onkeydown = (e) => { if (e.key === 'Enter') send(); };
 
   document.addEventListener('keydown', (e) => {
@@ -1396,7 +1580,7 @@ function boot() {
 
   D.people().then(p => { state.peopleNames = new Set(p.items.map(x => x.name)); }).catch(() => { });
   identity()?.mount?.({ siteKey: SITE_KEY });
-  window.addEventListener('hashchange', render);
+  window.addEventListener('hashchange', () => { changeDialogPage(); void render(); });
   render().then(hydrateProgress);
 }
 
