@@ -5,7 +5,7 @@
 'use strict';
 
 const SITE_KEY = 'hlm';
-const V = 'v=2026122601';
+const V = 'v=2026122902';
 
 
 let detailedSession='';
@@ -531,7 +531,7 @@ async function viewRead(view, r) {
     <button class="btn" id="ai-chapter" style="width:100%">請 AI 解讀本回</button></div>`);
   sideParts.push(researchLinks(research, 'chapters', n));
   $('#side').innerHTML = sideParts.join('');
-  $('#ai-chapter').onclick = () => { openAI(); askChapter(n, meta.title); };
+  $('#ai-chapter').onclick = e => { openAI(e.currentTarget); askChapter(n, meta.title); };
 
   // 正文
   const doc = await D.text(n);
@@ -684,7 +684,7 @@ function bindExamBody(art, it) {
   const ta = $('textarea[data-ans]', art);
   if (ta) ta.oninput = () => { detailedDraft(ta.value,'exam:'+it.id);store.set(ta.dataset.ans, ta.value); };
   const btn = $('[data-ai-exam]', art);
-  if (btn) btn.onclick = () => { openAI(); askExam(it, ta ? ta.value : ''); };
+  if (btn) btn.onclick = e => { openAI(e.currentTarget); askExam(it, ta ? ta.value : ''); };
 }
 
 /* =============================================================
@@ -763,7 +763,7 @@ async function viewPeople(view, r) {
     }).join('')}</ul>
     </div>` : ''}
     <p style="margin-top:16px"><button class="btn" id="ai-person">請 AI 就這個人物出一道模擬題</button></p>`;
-    $('#ai-person').onclick = () => { openAI(); askPerson(p); };
+    $('#ai-person').onclick = e => { openAI(e.currentTarget); askPerson(p); };
     D.atlas().then(atlas => {
       const box = $('#p-fate');
       if (renderId !== state.renderId || !box) return;
@@ -980,7 +980,10 @@ async function viewSearch(view, r) {
   <div id="sr">${q ? '<div class="skel"></div><div class="skel"></div>' : '<p class="muted small">輸入關鍵詞開始。</p>'}</div>`;
 
   const sq = $('#sq');
-  sq.onkeydown = (e) => { if (e.key === 'Enter' && sq.value.trim()) location.hash = '#/search?q=' + encodeURIComponent(sq.value.trim()) + (withText ? '&t=1' : ''); };
+  sq.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' && sq.value.trim()) location.hash = '#/search?q=' + encodeURIComponent(sq.value.trim()) + (withText ? '&t=1' : '');
+  };
   if (!q) return;
 
   const [chs, exams, people, poems, research] = await Promise.all([D.chapters(), D.exams(), D.people(), D.poems(), D.research()]);
@@ -1165,8 +1168,24 @@ function openMe() {
    ============================================================= */
 let aiBusy = false;
 const aiLog = () => $('#ai-log');
-function openAI() { $('#ai-panel').classList.add('open'); $('#scrim').classList.add('on'); }
-function closeAI() { $('#ai-panel').classList.remove('open'); $('#scrim').classList.remove('on'); }
+let aiOpener;
+function openAI(opener) {
+  const panel = $('#ai-panel');
+  aiOpener = opener;
+  panel.inert = false;
+  panel.classList.add('open');
+  $('#scrim').classList.add('on');
+  $('#ai-close').focus({ preventScroll: true });
+}
+function closeAI() {
+  const panel = $('#ai-panel');
+  if (panel.inert) return;
+  panel.inert = true;
+  panel.classList.remove('open');
+  $('#scrim').classList.remove('on');
+  (aiOpener?.isConnected ? aiOpener : $('#btn-ai')).focus({ preventScroll: true });
+  aiOpener = null;
+}
 
 function bubble(role, html) {
   const d = document.createElement('div');
@@ -1508,7 +1527,7 @@ function boot() {
   $('#me-close').innerHTML = icon('x', 18);
   $('#ai-close').innerHTML = icon('x', 18);
   $('#btn-search').onclick = () => { location.hash = '#/search'; };
-  $('#btn-ai').onclick = () => { openAI(); void restoreDialog(); };
+  $('#btn-ai').onclick = e => { openAI(e.currentTarget); void restoreDialog(); };
   $('#ai-restore').onclick = () => restoreDialog(true);
   const conceal = () => { if (dialogScope) maskDialog(true); };
   window.addEventListener('blur',conceal);
@@ -1521,6 +1540,16 @@ function boot() {
   $('#me-close').onclick = () => me.close();
   me.addEventListener('close', () => $('#btn-me').focus());
   me.addEventListener('click', e => { if (e.target === me) me.close(); });
+  $('#ai-panel').addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const controls = [...e.currentTarget.querySelectorAll('button, input, a[href], [tabindex="0"]')]
+      .filter(el => !el.disabled && !el.closest('[inert]') && el.getClientRects().length);
+    const first = controls[0], last = controls.at(-1);
+    if (e.target === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  });
   $('#ai-close').onclick = closeAI;
   $('#scrim').onclick = closeAI;
   $('#ai-clear').onclick = () => { if (!aiBusy && !historyPaused) clearDialog(false,true); };
